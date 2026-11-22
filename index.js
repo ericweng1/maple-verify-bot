@@ -213,8 +213,8 @@ client.on('interactionCreate', async interaction => {
             );
         }
 
-        // Default to 'Beginner' if no specific job advancement is detected
-        const detectedRoleName = trackerData.jobRole || ocrData.jobRole || 'Beginner';
+        const foundJobName = trackerData.jobRole || ocrData.jobRole;
+        const detectedRoleName = foundJobName || 'Beginner';
         const guild = interaction.guild;
 
         console.log(`3. Assigning roles/nickname for ${rawIgn} (Role: ${detectedRoleName})`);
@@ -224,11 +224,16 @@ client.on('interactionCreate', async interaction => {
             await member.roles.add(process.env.VERIFIED_ROLE_ID);
         }
 
-        let assignedJobText = 'None (Beginner role missing in server)';
+        let assignedJobText = foundJobName
+            ? 'None (Class role missing in server)'
+            : "Can't detect class, so setting to Beginner (role missing in server)";
+
         const jobRole = guild.roles.cache.find(r => r.name.toLowerCase() === detectedRoleName.toLowerCase());
         if (jobRole) {
             await member.roles.add(jobRole);
-            assignedJobText = `**${jobRole.name}**`;
+            assignedJobText = foundJobName
+                ? `**${jobRole.name}**`
+                : `Can't detect class, so setting to **${jobRole.name}**`;
         }
 
         claimedCharacters.set(ignKey, interaction.user.id);
