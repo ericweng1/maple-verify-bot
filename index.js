@@ -157,7 +157,7 @@ client.on('interactionCreate', async interaction => {
     try {
         const member = interaction.member;
 
-        const jobRoleNames = ['cleric', 'mage', 'warrior', 'bowman', 'rogue'];
+        const jobRoleNames = ['cleric', 'mage', 'warrior', 'bowman', 'rogue', 'beginner'];
         const alreadyHasJob = member.roles.cache.some(r => jobRoleNames.includes(r.name.toLowerCase()));
 
         if (alreadyHasJob) {
@@ -213,23 +213,22 @@ client.on('interactionCreate', async interaction => {
             );
         }
 
-        const detectedRoleName = trackerData.jobRole || ocrData.jobRole;
+        // Default to 'Beginner' if no specific job advancement is detected
+        const detectedRoleName = trackerData.jobRole || ocrData.jobRole || 'Beginner';
         const guild = interaction.guild;
 
-        console.log(`3. Assigning roles/nickname for ${rawIgn} (Role: ${detectedRoleName || 'None'})`);
+        console.log(`3. Assigning roles/nickname for ${rawIgn} (Role: ${detectedRoleName})`);
         await member.setNickname(rawIgn, 'Verified MapleStory Classic IGN');
 
         if (process.env.VERIFIED_ROLE_ID) {
             await member.roles.add(process.env.VERIFIED_ROLE_ID);
         }
 
-        let assignedJobText = 'None detected (Beginner)';
-        if (detectedRoleName) {
-            const jobRole = guild.roles.cache.find(r => r.name.toLowerCase() === detectedRoleName.toLowerCase());
-            if (jobRole) {
-                await member.roles.add(jobRole);
-                assignedJobText = `**${jobRole.name}**`;
-            }
+        let assignedJobText = 'None (Beginner role missing in server)';
+        const jobRole = guild.roles.cache.find(r => r.name.toLowerCase() === detectedRoleName.toLowerCase());
+        if (jobRole) {
+            await member.roles.add(jobRole);
+            assignedJobText = `**${jobRole.name}**`;
         }
 
         claimedCharacters.set(ignKey, interaction.user.id);
