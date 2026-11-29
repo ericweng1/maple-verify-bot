@@ -17,6 +17,16 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
     }
 }
 
+function normalizePixelText(str) {
+    if (!str) return '';
+    return str
+        .toLowerCase()
+        .replace(/[1l]/g, 'i')
+        .replace(/0/g, 'o')
+        .replace(/5/g, 's')
+        .replace(/[^a-z0-9]/g, '');
+}
+
 function detectJobRoleName(text) {
     if (!text) return null;
     const lower = text.toLowerCase();
@@ -30,55 +40,66 @@ function detectJobRoleName(text) {
     return null;
 }
 
-// 1. Check ClassicRank (handles 403 anti-bot challenge gracefully)
+// 1. Check ClassicRank via /api/v1/characters/{name}
 async function getClassicRankData(characterName) {
-    const exact = encodeURIComponent(characterName);
-    const candidateUrls = [
-        `https://classicrank.com/user/windia/${exact}`,
-        `https://classicrank.com/user/zenith/${exact}`,
-        `https://classicrank.com/user/${exact}`
-    ];
+    const apiKey = process.env.CLASSICRANK_API_KEY || '';
+    const url = `https://classicrank.com/api/v1/characters/${encodeURIComponent(characterName)}`;
 
     const headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml'
+        'User-Agent': 'maple-classic-verify-bot/1.0 (Render)',
+        'Accept': 'application/json'
     };
 
+    if (apiKey) {
+        headers['Authorization'] = `Bearer ${apiKey}`;
+        headers['X-API-Key'] = apiKey;
+    }
+
     try {
-        let saw403 = false;
+        const response = await fetchWithTimeout(url, { headers }, 8000);
 
-        for (const url of candidateUrls) {
-            const response = await fetchWithTimeout(url, { headers, redirect: 'follow' }, 8000);
-            const html = await response.text();
-
-            if (response.status === 403 || html.includes('Quick check')) {
-                saw403 = true;
-                continue;
-            }
-
-            if (response.status === 404 || !response.ok) continue;
-            if (html.toLowerCase().includes('character not found')) continue;
-
-            const charInfoIdx = html.indexOf('CHARACTER INFO');
-            if (charInfoIdx !== -1) {
-                const profileHtml = html.substring(charInfoIdx, charInfoIdx + 1200);
-                const cleanProfile = profileHtml.replace(/<[^>]*>/g, ' ');
-                const jobRole = detectJobRoleName(cleanProfile);
-                if (jobRole) return { status: 'found', jobRole };
-            }
-
-            const cleanText = html.replace(/<[^>]*>/g, ' ');
-            return { status: 'found', jobRole: detectJobRoleName(cleanText) };
+        if (response.status === 404) {
+            return { status: 'not_found', jobRole: null };
         }
 
-        if (saw403) {
-            console.warn(`ClassicRank blocked request (403 Quick check) for ${characterName} — falling back to screenshot verification.`);
+        if (response.status === 403 || response.status === 429) {
+            const errText = await response.text();
+            console.warn(`ClassicRank API status ${response.status} for ${characterName}:`, errText.slice(0, 200));
             return { status: 'blocked', jobRole: null };
         }
 
-        return { status: 'not_found', jobRole: null };
+        if (!response.ok) {
+            const errText = await response.text();
+            console.warn(`ClassicRank API non-OK (${response.status}) for ${characterName}:`, errText.slice(0, 200));
+            return { status: 'blocked', jobRole: null };
+        }
+
+        const payload = await response.json();
+        const records = Array.isArray(payload?.data)
+            ? payload.data
+            : Array.isArray(payload)
+                ? payload
+                : payload?.data && typeof payload.data === 'object'
+                    ? [payload.data]
+                    : payload && typeof payload === 'object' && (payload.name || payload.job || payload.world)
+                        ? [payload]
+                        : [];
+
+        if (records.length === 0) {
+            return { status: 'not_found', jobRole: null };
+        }
+
+        const match =
+            records.find(r => String(r.name || '').toLowerCase() === characterName.toLowerCase()) ||
+            records[0];
+
+        const rawJob = match.job || match.jobName || match.class || match.advancement || '';
+        const jobRole = detectJobRoleName(String(rawJob)) || detectJobRoleName(JSON.stringify(match));
+
+        console.log(`ClassicRank API found ${match.name || characterName} (${match.world || 'unknown world'}) -> job: "${rawJob}", mapped role: ${jobRole || 'none'}`);
+        return { status: 'found', jobRole };
     } catch (error) {
-        console.error('ClassicRank Lookup Error:', error);
+        console.error('ClassicRank API Lookup Error:', error);
         return { status: 'blocked', jobRole: null };
     }
 }
@@ -196,7 +217,7 @@ client.on('interactionCreate', async interaction => {
             return interaction.editReply('❌ Please upload a valid image file (PNG or JPEG).');
         }
 
-        // 1. Check ClassicRank (if not blocked by 403)
+        // 1. Check ClassicRank API
         console.log(`1. Checking ClassicRank for ${rawIgn}`);
         const trackerData = await getClassicRankData(rawIgn);
 
@@ -211,9 +232,12 @@ client.on('interactionCreate', async interaction => {
         console.log(`2. Running OCR on ${attachment.url}`);
         const ocrData = await parseScreenshot(attachment.url, attachment.contentType);
 
-        // Verify the character name appears in the screenshot (prevents using someone else's screenshot)
-        const normalizedOcr = ocrData.rawText.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!normalizedOcr.includes(ignKey)) {
+        const normalizedOcr = normalizePixelText(ocrData.rawText);
+        const normalizedIgn = normalizePixelText(rawIgn);
+
+        // Only require the IGN in OCR if ClassicRank didn't confirm the character via API
+        if (trackerData.status !== 'found' && !normalizedOcr.includes(normalizedIgn)) {
+            console.warn(`Name not found in OCR for ${rawIgn}. Normalized OCR: "${normalizedOcr}"`);
             return interaction.editReply(
                 `❌ **Name Mismatch:** Could not read **${rawIgn}** in your Character Info screenshot.\n` +
                 `*Double-click your character in-game so the Character Info box clearly shows your name and job, then try again!*`
