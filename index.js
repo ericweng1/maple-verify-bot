@@ -21,11 +21,11 @@ function detectJobRoleName(text) {
     if (!text) return null;
     const lower = text.toLowerCase();
 
-    if (/\b(cleric|priest|bishop)\b/.test(lower)) return 'Cleric';
-    if (/\b(magician|wizard|mage|fire\/poison|ice\/lightning|arch mage)\b/.test(lower)) return 'Mage';
-    if (/\b(warrior|fighter|page|spearman|crusader|white knight|dragon knight|hero|paladin|dark knight)\b/.test(lower)) return 'Warrior';
-    if (/\b(bowman|hunter|crossbowman|ranger|sniper|bowmaster|marksman)\b/.test(lower)) return 'Bowman';
-    if (/\b(rogue|assassin|bandit|hermit|chief bandit|night lord|shadower)\b/.test(lower)) return 'Rogue';
+    if (/\b(c[l1i]er[l1i]c|priest|b[l1i]shop)\b/.test(lower)) return 'Cleric';
+    if (/\b(mag[l1i]c[l1i]an|w[l1i]zard|mage|f[l1i]re\/po[l1i]son|[l1i]ce\/l[l1i]ghtn[l1i]ng|arch\s*mage)\b/.test(lower)) return 'Mage';
+    if (/\b(warr[l1i]or|f[l1i]ghter|page|spearman|crusader|wh[l1i]te\s*kn[l1i]ght|dragon\s*kn[l1i]ght|hero|palad[l1i]n|dark\s*kn[l1i]ght)\b/.test(lower)) return 'Warrior';
+    if (/\b(bowman|hunter|crossbowman|ranger|sn[l1i]per|bowmaster|marksman)\b/.test(lower)) return 'Bowman';
+    if (/\b(rogue|assass[l1i]n|band[l1i]t|herm[l1i]t|ch[l1i]ef\s*band[l1i]t|n[l1i]ght\s*lord|shadower)\b/.test(lower)) return 'Rogue';
 
     return null;
 }
@@ -83,13 +83,24 @@ async function getClassicRankData(characterName) {
     }
 }
 
-// 2. Cloud OCR via OCR.space (returns both parsed text & detected job)
-async function parseScreenshot(imageUrl) {
+// 2. Cloud OCR via OCR.space using downloaded image buffer (base64Image)
+async function parseScreenshot(imageUrl, mimeType = 'image/png') {
     try {
+        const imgResponse = await fetchWithTimeout(imageUrl, {}, 8000);
+        if (!imgResponse.ok) {
+            console.error('Attachment Download Error:', imgResponse.status);
+            return { rawText: '', jobRole: null };
+        }
+
+        const arrayBuffer = await imgResponse.arrayBuffer();
+        const base64String = Buffer.from(arrayBuffer).toString('base64');
+        const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'JPG' : 'PNG';
+
         const apiKey = process.env.OCR_API_KEY || 'helloworld';
-        const params = new URLSearchParams({
+        const body = new URLSearchParams({
             apikey: apiKey,
-            url: imageUrl,
+            base64Image: `data:image/${ext.toLowerCase()};base64,${base64String}`,
+            filetype: ext,
             language: 'eng',
             isOverlayRequired: 'false',
             scale: 'true',
@@ -97,8 +108,12 @@ async function parseScreenshot(imageUrl) {
         });
 
         const response = await fetchWithTimeout(
-            `https://api.ocr.space/parse/imageurl?${params.toString()}`,
-            {},
+            'https://api.ocr.space/parse/image',
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body.toString()
+            },
             10000
         );
         const data = await response.json();
@@ -109,6 +124,7 @@ async function parseScreenshot(imageUrl) {
         }
 
         const rawText = data.ParsedResults[0].ParsedText || '';
+        console.log('OCR rawText:', JSON.stringify(rawText));
         return { rawText, jobRole: detectJobRoleName(rawText) };
     } catch (error) {
         console.error('OCR Fetch Error:', error);
@@ -193,10 +209,10 @@ client.on('interactionCreate', async interaction => {
 
         // 2. Read IGN & Job from screenshot via Cloud OCR
         console.log(`2. Running OCR on ${attachment.url}`);
-        const ocrData = await parseScreenshot(attachment.url);
+        const ocrData = await parseScreenshot(attachment.url, attachment.contentType);
 
         // Verify the character name appears in the screenshot (prevents using someone else's screenshot)
-        const normalizedOcr = ocrData.rawText.toLowerCase().replace(/\s+/g, '');
+        const normalizedOcr = ocrData.rawText.toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!normalizedOcr.includes(ignKey)) {
             return interaction.editReply(
                 `❌ **Name Mismatch:** Could not read **${rawIgn}** in your Character Info screenshot.\n` +
